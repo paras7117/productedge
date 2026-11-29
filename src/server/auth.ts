@@ -168,26 +168,62 @@ export function verifyWebhookSignature(rawBody: string, signatureHeader: string 
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-// CSRF / Origin check for state-changing browser requests
+// CSRF / Origin check + strict CORS for trusted APP_URL / same-origin requests
 export function originGuard(req: Request, res: Response, next: NextFunction): void {
-  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
-    next();
-    return;
-  }
   const origin = req.headers.origin;
+  let configuredOrigin: string | null = null;
+  let configuredHost: string | null = null;
+  if (config.appUrl && /^https?:\/\//i.test(config.appUrl)) {
+    try {
+      const u = new URL(config.appUrl);
+      configuredOrigin = u.origin;
+      configuredHost = u.host;
+    } catch {
+      // ignore invalid APP_URL
+    }
+  }
+
+  const forwardedHost = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim();
+  const host = forwardedHost || req.headers.host;
+
+  let isTrustedOrigin = false;
   if (origin) {
     try {
       const originHost = new URL(origin).host;
-      const forwardedHost = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim();
-      const host = forwardedHost || req.headers.host;
-      if (host && originHost !== host && !originHost.startsWith('localhost') && !originHost.startsWith('127.0.0.1')) {
-        res.status(403).json({ error: 'Cross-origin mutation rejected.' });
-        return;
-      }
+      isTrustedOrigin =
+        (Boolean(host) && originHost === host) ||
+        (Boolean(configuredHost) && originHost === configuredHost) ||
+        originHost.startsWith('localhost') ||
+        originHost.startsWith('127.0.0.1');
     } catch {
       res.status(403).json({ error: 'Invalid Origin header.' });
       return;
     }
+  }
+
+  if (origin && isTrustedOrigin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Action-Token, X-Action-Tokens');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+  } else if (configuredOrigin) {
+    res.setHeader('Access-Control-Allow-Origin', configuredOrigin);
+    res.setHeader('Vary', 'Origin');
+  }
+
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    next();
+    return;
+  }
+
+  if (origin && !isTrustedOrigin) {
+    res.status(403).json({ error: 'Cross-origin mutation rejected.' });
+    return;
   }
   next();
 }

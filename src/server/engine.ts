@@ -283,6 +283,7 @@ export async function createBooking(input: {
   notes?: string;
   timezone?: string;
   actorUid?: string | null;
+  commitmentWindowSeconds?: number;
 }): Promise<{
   booking: BookingRow;
   commitment: CommitmentRow;
@@ -315,15 +316,30 @@ export async function createBooking(input: {
   const nowDate = new Date();
   const nowIso = nowDate.toISOString();
 
-  // Compute commitment deadline server-side from event type lead hours
-  const leadMs = eventType.commitment_lead_hours * 3600_000;
-  let deadlineMs = startDate.getTime() - leadMs;
-  if (deadlineMs <= nowDate.getTime()) {
-    // If booked within the commitment window, set deadline to midpoint before start (minimum 5 minutes or startTime)
-    deadlineMs = Math.max(nowDate.getTime() + 5 * 60_000, Math.min(startDate.getTime(), nowDate.getTime() + 60 * 60_000));
+  // Compute commitment deadline server-side from explicit timeframe window or event type lead hours
+  let deadlineMs: number;
+  let reminderMs: number;
+  if (
+    typeof input.commitmentWindowSeconds === 'number' &&
+    Number.isFinite(input.commitmentWindowSeconds) &&
+    input.commitmentWindowSeconds >= 15 &&
+    input.commitmentWindowSeconds <= 3600
+  ) {
+    deadlineMs = nowDate.getTime() + input.commitmentWindowSeconds * 1000;
+    reminderMs = nowDate.getTime() + Math.max(5, Math.floor(input.commitmentWindowSeconds / 2)) * 1000;
+  } else {
+    const leadMs = eventType.commitment_lead_hours * 3600_000;
+    deadlineMs = startDate.getTime() - leadMs;
+    if (deadlineMs <= nowDate.getTime()) {
+      // If booked within the commitment window, set deadline to midpoint before start (minimum 5 minutes or startTime)
+      deadlineMs = Math.max(
+        nowDate.getTime() + 5 * 60_000,
+        Math.min(startDate.getTime(), nowDate.getTime() + 60 * 60_000)
+      );
+    }
+    reminderMs = Math.max(nowDate.getTime() + 60_000, deadlineMs - eventType.reminder_lead_hours * 3600_000);
   }
   const deadlineIso = new Date(deadlineMs).toISOString();
-  const reminderMs = Math.max(nowDate.getTime() + 60_000, deadlineMs - eventType.reminder_lead_hours * 3600_000);
   const reminderIso = new Date(reminderMs).toISOString();
 
   const attendeeEmail = input.attendeeEmail.trim().toLowerCase();

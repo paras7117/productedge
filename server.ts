@@ -47,10 +47,18 @@ async function bootstrap() {
 
   const app = createApiApp();
 
+  app.get('/favicon.ico', (_req, res) => {
+    res.status(204).end();
+  });
+
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'API route not found' });
+        return;
+      }
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {

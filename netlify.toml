@@ -1,0 +1,16 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+# If you prefer proxying /api/* through Netlify instead of setting VITE_API_URL,
+# uncomment the redirect below and replace YOUR-BACKEND-URL with your live backend URL:
+# [[redirects]]
+#   from = "/api/*"
+#   to = "https://YOUR-BACKEND-URL/api/:splat"
+#   status = 200
+#   force = true
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

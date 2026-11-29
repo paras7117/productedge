@@ -194,6 +194,14 @@ export interface AllMeetingSummariesResponse {
   >;
 }
 
+export const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+
+export function apiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  return `${API_BASE_URL}${normalized}`;
+}
+
 let inMemoryIdToken: string | null = null;
 
 export function setAuthToken(token: string | null): void {
@@ -218,14 +226,30 @@ export async function apiRequest<T>(
     headers.set('X-Action-Tokens', options.actionTokens.join(','));
   }
 
-  const res = await fetch(path, {
+  const res = await fetch(apiUrl(path), {
     ...options,
     headers,
   });
 
-  const data = await res.json().catch(() => ({}));
+  const rawText = await res.text();
+  let data: unknown = {};
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      if (res.ok) {
+        throw new Error(`Unexpected non-JSON response from API (${res.status})`);
+      }
+      data = {};
+    }
+  }
+
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+    const errMsg =
+      data && typeof data === 'object' && 'error' in data && typeof (data as { error?: unknown }).error === 'string'
+        ? (data as { error: string }).error
+        : `Request failed (${res.status})`;
+    throw new Error(errMsg);
   }
   return data as T;
 }
@@ -238,7 +262,7 @@ export async function downloadBookingIcs(bookingId: string, actionToken?: string
   if (actionToken) {
     headers.set('X-Action-Token', actionToken);
   }
-  const res = await fetch(`/api/bookings/${encodeURIComponent(bookingId)}/ics`, { headers });
+  const res = await fetch(apiUrl(`/api/bookings/${encodeURIComponent(bookingId)}/ics`), { headers });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new Error((data as { error?: string }).error || `Failed to export calendar file (${res.status})`);

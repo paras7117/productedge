@@ -23,6 +23,7 @@ export const WaitlistPanel: React.FC<WaitlistPanelProps> = ({
 }) => {
   const [nowMs, setNowMs] = useState(Date.now());
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [onlyActive, setOnlyActive] = useState(false);
 
   useEffect(() => {
     const t = setInterval(() => setNowMs(Date.now()), 1000);
@@ -89,36 +90,57 @@ export const WaitlistPanel: React.FC<WaitlistPanelProps> = ({
     }
   };
 
+  const visibleEntries = onlyActive
+    ? entries.filter((e) => e.status === 'WAITING' || e.status === 'INVITED')
+    : entries;
+
   return (
-    <section id="waitlist-section" className="max-w-[1280px] mx-auto px-6 pb-8">
+    <section id="waitlist-section" className="max-w-[1200px] mx-auto px-5 pb-8">
       <div className="kal-card">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
           <div>
-            <h2 className="font-display text-xl font-semibold text-[#212121]">
+            <div className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#71717a] mb-1">
+              03 · Automatic Waitlist Recovery
+            </div>
+            <h2 className="font-display text-xl font-semibold text-[#111111]">
               Automatic Waitlist &amp; Slot Recovery Queue
             </h2>
-            <p className="text-sm text-[#6b6b6b]">
+            <p className="text-sm text-[#6b7280]">
               Cancelled or expired slots are locked atomically and offered to waitlisted attendees in queue order.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onRefresh}
-            className="inline-flex items-center gap-1.5 bg-white border border-[#dbdbdb] rounded-[10px] px-3 py-1.5 text-xs font-medium text-[#212121] cursor-pointer hover:border-[#212121]"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Refresh Queue</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setOnlyActive((v) => !v)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-[10px] border cursor-pointer whitespace-nowrap ${
+                onlyActive
+                  ? 'bg-[#111111] text-white border-[#111111]'
+                  : 'bg-white text-[#52525b] border-[#e5e7eb] hover:border-[#111111]'
+              }`}
+            >
+              {onlyActive ? 'Showing Active Queue' : 'Active Only'}
+            </button>
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="inline-flex items-center gap-1.5 bg-white border border-[#e5e7eb] rounded-[10px] px-3 py-1.5 text-xs font-medium text-[#111111] cursor-pointer hover:border-[#111111]"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Refresh Queue</span>
+            </button>
+          </div>
         </div>
 
-        {entries.length === 0 ? (
-          <div className="bg-white border border-[#dbdbdb] rounded-[14px] p-6 text-center text-sm text-[#6b6b6b]">
-            No active waitlist entries for the selected routing team yet. Click any booked slot in the scheduler to join
-            its recovery queue.
+        {visibleEntries.length === 0 ? (
+          <div className="bg-white border border-[#e5e7eb] rounded-[14px] p-6 text-center text-sm text-[#6b7280]">
+            {entries.length === 0
+              ? 'No active waitlist entries for the selected routing team yet. Click any booked slot in the scheduler to join its recovery queue.'
+              : 'No waiting or invited entries match the active queue filter.'}
           </div>
         ) : (
           <div className="space-y-2.5">
-            {entries.map((entry) => {
+            {visibleEntries.map((entry) => {
               const canAct =
                 Boolean(waitlistTokens[entry.id]) ||
                 (userEmail && userEmail.toLowerCase() === entry.email.toLowerCase());
@@ -131,13 +153,15 @@ export const WaitlistPanel: React.FC<WaitlistPanelProps> = ({
               return (
                 <div
                   key={entry.id}
-                  className="bg-white border border-[#dbdbdb] rounded-[14px] px-5 py-4 flex flex-wrap items-center justify-between gap-4"
+                  className="bg-white border border-[#e5e7eb] rounded-[14px] px-5 py-4 flex flex-wrap items-center justify-between gap-4"
                 >
                   <div className="space-y-1">
-                    <div className="flex items-center gap-2 text-xs text-[#6b6b6b]">
-                      <span className="font-mono font-semibold text-[#212121] tabular-nums">#{entry.position}</span>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#6b7280]">
+                      <span className="font-mono font-semibold text-[#111111] tabular-nums">#{entry.position}</span>
                       <span aria-hidden="true">·</span>
-                      <span>{entry.priority_tier}</span>
+                      <span>
+                        {entry.priority_tier} (score {entry.priority_score})
+                      </span>
                       <span aria-hidden="true">·</span>
                       <span
                         className={`font-semibold ${
@@ -147,17 +171,29 @@ export const WaitlistPanel: React.FC<WaitlistPanelProps> = ({
                               ? 'text-[#16a34a]'
                               : entry.status === 'DECLINED' || entry.status === 'EXPIRED'
                                 ? 'text-[#dc2626]'
-                                : 'text-[#575757]'
+                                : 'text-[#52525b]'
                         }`}
                       >
                         {entry.status}
                       </span>
+                      {entry.team_name && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{entry.team_name}</span>
+                        </>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span className="tabular-nums">
-                        {new Date(entry.slot_start).toUTCString().replace(':00 GMT', ' UTC')}
+                        {new Date(entry.slot_start).toLocaleString([], {
+                          month: 'short',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}{' '}
+                        ({new Date(entry.slot_start).toISOString().slice(11, 16)} UTC)
                       </span>
                     </div>
-                    <div className="text-sm font-medium text-[#212121]">
+                    <div className="text-sm font-medium text-[#111111]">
                       {entry.name} ({entry.email})
                     </div>
                   </div>

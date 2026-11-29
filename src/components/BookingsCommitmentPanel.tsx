@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CalendarClock,
@@ -6,6 +6,7 @@ import {
   Clock,
   Download,
   History,
+  Search,
   Sparkles,
   XCircle,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ interface BookingsCommitmentPanelProps {
   bookings: BookingWithCommitment[];
   loading: boolean;
   actorTokens: Record<string, { hostActionToken?: string; attendeeActionToken?: string }>;
+  summarizedBookingIds?: Set<string>;
   userEmail: string | null;
   onRefresh: () => void;
   onOpenIntelligence: (booking: BookingWithCommitment, token?: string) => void;
@@ -37,6 +39,7 @@ export const BookingsCommitmentPanel: React.FC<BookingsCommitmentPanelProps> = (
   bookings,
   loading,
   actorTokens,
+  summarizedBookingIds,
   userEmail,
   onRefresh,
   onOpenIntelligence,
@@ -45,6 +48,7 @@ export const BookingsCommitmentPanel: React.FC<BookingsCommitmentPanelProps> = (
 }) => {
   const [nowMs, setNowMs] = useState(Date.now());
   const [filter, setFilter] = useState<'ALL' | 'PENDING' | 'COMMITTED' | 'CANCELLED'>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [cancelTarget, setCancelTarget] = useState<BookingWithCommitment | null>(null);
   const [cancelReason, setCancelReason] = useState('Schedule conflict — releasing slot');
@@ -54,18 +58,59 @@ export const BookingsCommitmentPanel: React.FC<BookingsCommitmentPanelProps> = (
   const [rescheduleReason, setRescheduleReason] = useState('Requested new meeting time');
   const [historyTargetId, setHistoryTargetId] = useState<string | null>(null);
   const [historyData, setHistoryData] = useState<any>(null);
+  const [quickSummaryBookingId, setQuickSummaryBookingId] = useState<string | null>(null);
+  const [quickNotes, setQuickNotes] = useState('');
+  const [generatingQuickId, setGeneratingQuickId] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
 
-  const filtered = bookings.filter((b) => {
-    if (filter === 'ALL') return true;
-    if (filter === 'PENDING') return b.commitment_overall_state === 'PENDING';
-    if (filter === 'COMMITTED') return b.commitment_overall_state === 'COMMITTED';
-    return b.status === 'CANCELLED' || b.commitment_overall_state === 'DECLINED' || b.commitment_overall_state === 'EXPIRED';
-  });
+  useEffect(() => {
+    if (!cancelTarget && !rescheduleTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCancelTarget(null);
+        setRescheduleTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [cancelTarget, rescheduleTarget]);
+
+  const counts = useMemo(() => {
+    let pending = 0;
+    let committed = 0;
+    let cancelled = 0;
+    for (const b of bookings) {
+      if (b.commitment_overall_state === 'PENDING') pending++;
+      else if (b.commitment_overall_state === 'COMMITTED') committed++;
+      if (b.status === 'CANCELLED' || b.commitment_overall_state === 'DECLINED' || b.commitment_overall_state === 'EXPIRED') {
+        cancelled++;
+      }
+    }
+    return { all: bookings.length, pending, committed, cancelled };
+  }, [bookings]);
+
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return bookings.filter((b) => {
+      if (filter === 'PENDING' && b.commitment_overall_state !== 'PENDING') return false;
+      if (filter === 'COMMITTED' && b.commitment_overall_state !== 'COMMITTED') return false;
+      if (
+        filter === 'CANCELLED' &&
+        !(b.status === 'CANCELLED' || b.commitment_overall_state === 'DECLINED' || b.commitment_overall_state === 'EXPIRED')
+      ) {
+        return false;
+      }
+      if (q) {
+        const hay = `${b.title} ${b.attendee_name} ${b.attendee_email} ${b.team_name || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [bookings, filter, searchQuery]);
 
   const handleCommitmentRespond = async (
     booking: BookingWithCommitment,
@@ -199,38 +244,104 @@ export const BookingsCommitmentPanel: React.FC<BookingsCommitmentPanelProps> = (
     }
   };
 
+  const handleOpenQuickSummary = (booking: BookingWithCommitment) => {
+    if (quickSummaryBookingId === booking.id) {
+      setQuickSummaryBookingId(null);
+      return;
+    }
+    setQuickNotes(
+      [
+        `Meeting: ${booking.title}`,
+        `Host (${booking.host_email || 'Host'}) and ${booking.attendee_name} (${booking.attendee_email}) completed the session.`,
+        `Discussion: ${booking.notes || 'Reviewed milestones, technical scope, and next steps.'}`,
+        `Decision: Confirmed launch scope and commitment follow-up schedule.`,
+        `Action Item 1: ${booking.attendee_name} to share next deliverables within 48 hours (HIGH priority).`,
+      ].join('\n')
+    );
+    setQuickSummaryBookingId(booking.id);
+  };
+
+  const handleQuickGenerateSummary = async (booking: BookingWithCommitment) => {
+    if (quickNotes.trim().length < 20) {
+      onNotify('error', 'Please enter at least 20 characters of meeting notes.');
+      return;
+    }
+    setGeneratingQuickId(booking.id);
+    try {
+      const tokens = actorTokens[booking.id];
+      const actionToken = tokens?.attendeeActionToken || tokens?.hostActionToken;
+      await apiRequest('/api/intelligence/transcripts', {
+        method: 'POST',
+        actionToken,
+        body: JSON.stringify({
+          bookingId: booking.id,
+          sourceType: 'NOTES',
+          content: quickNotes.trim(),
+        }),
+      });
+      await apiRequest('/api/intelligence/summaries', {
+        method: 'POST',
+        actionToken,
+        body: JSON.stringify({ bookingId: booking.id }),
+      });
+      setQuickSummaryBookingId(null);
+      onNotify('success', 'AI post-meeting summary generated and added to Summaries!');
+      onRefresh();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to generate AI summary');
+    } finally {
+      setGeneratingQuickId(null);
+    }
+  };
+
   return (
-    <section id="bookings-section" className="max-w-[1280px] mx-auto px-6 pb-8">
+    <section id="bookings-section" className="max-w-[1200px] mx-auto px-5 pb-8">
       <div className="kal-card">
         <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
           <div>
-            <h2 className="font-display text-xl font-semibold text-[#212121]">
+            <div className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#71717a] mb-1">
+              02 · Two-Sided Commitment Engine
+            </div>
+            <h2 className="font-display text-xl font-semibold text-[#111111]">
               Commitment Engine &amp; Active Bookings
             </h2>
-            <p className="text-sm text-[#6b6b6b]">
+            <p className="text-sm text-[#6b7280]">
               Two-sided verification before meetings begin. Both host and attendee must confirm YES for Green status.
             </p>
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-white border border-[#dbdbdb] rounded-[10px]">
-            {(['ALL', 'PENDING', 'COMMITTED', 'CANCELLED'] as const).map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                onClick={() => setFilter(tab)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-[7px] transition-colors cursor-pointer ${
-                  filter === tab ? 'bg-[#212121] text-white' : 'text-[#575757] hover:text-[#212121]'
-                }`}
-              >
-                {tab === 'ALL'
-                  ? 'All'
-                  : tab === 'PENDING'
-                    ? 'Awaiting'
-                    : tab === 'COMMITTED'
-                      ? 'Green'
-                      : 'Cancelled'}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[#808080] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter bookings..."
+                aria-label="Filter bookings"
+                className="bg-white border border-[#dbdbdb] rounded-[10px] pl-8 pr-3 py-1.5 text-xs text-[#212121] focus:outline-none focus:border-[#212121]"
+              />
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-white border border-[#dbdbdb] rounded-[10px]">
+              {(['ALL', 'PENDING', 'COMMITTED', 'CANCELLED'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setFilter(tab)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-[7px] transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    filter === tab ? 'bg-[#212121] text-white' : 'text-[#575757] hover:text-[#212121]'
+                  }`}
+                >
+                  {tab === 'ALL'
+                    ? `All (${counts.all})`
+                    : tab === 'PENDING'
+                      ? `Awaiting (${counts.pending})`
+                      : tab === 'COMMITTED'
+                        ? `Green (${counts.committed})`
+                        : `Cancelled (${counts.cancelled})`}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -241,12 +352,24 @@ export const BookingsCommitmentPanel: React.FC<BookingsCommitmentPanelProps> = (
             ))}
           </div>
         ) : filtered.length === 0 ? (
-          <div className="bg-white border border-[#dbdbdb] rounded-[14px] p-8 text-center">
-            <p className="text-sm text-[#575757] mb-2">
+          <div className="bg-white border border-[#e5e7eb] rounded-[14px] p-8 text-center space-y-2.5">
+            <p className="text-sm text-[#52525b]">
               {bookings.length === 0
-                ? 'No bookings found for your account yet. Select any open slot above to create your first booking.'
-                : 'No bookings match the selected commitment filter.'}
+                ? 'No bookings found for your account yet. Select any open slot above or run the interactive demo to create your first booking.'
+                : 'No bookings match the selected commitment filter or search query.'}
             </p>
+            {bookings.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFilter('ALL');
+                  setSearchQuery('');
+                }}
+                className="text-xs font-medium text-[#111111] underline cursor-pointer"
+              >
+                Reset filters
+              </button>
+            )}
           </div>
         ) : (
           <div className="space-y-3">
@@ -272,10 +395,13 @@ export const BookingsCommitmentPanel: React.FC<BookingsCommitmentPanelProps> = (
 
               const StatusIcon = statusDisplay.Icon;
 
+              const confirmedSides =
+                (booking.host_status === 'COMMITTED' ? 1 : 0) + (booking.attendee_status === 'COMMITTED' ? 1 : 0);
+
               return (
                 <div
                   key={booking.id}
-                  className="bg-white border border-[#dbdbdb] rounded-[14px] p-5 transition-colors"
+                  className="bg-white border border-[#e5e7eb] rounded-[14px] p-5 transition-colors"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-4">
                     <div className="space-y-1">
@@ -285,29 +411,56 @@ export const BookingsCommitmentPanel: React.FC<BookingsCommitmentPanelProps> = (
                           <span>{statusDisplay.label}</span>
                         </span>
                         <span aria-hidden="true" className="text-[#c2c2c2]">·</span>
-                        <span className="text-[#6b6b6b]">{booking.team_name || 'Kal.com'}</span>
+                        <span className="font-mono text-[#52525b] tabular-nums">{confirmedSides}/2 confirmed</span>
                         <span aria-hidden="true" className="text-[#c2c2c2]">·</span>
-                        <span className="text-[#6b6b6b] tabular-nums">
-                          {new Date(booking.start_time).toUTCString().replace(':00 GMT', ' UTC')}
+                        <span className="text-[#6b7280]">{booking.team_name || 'Kal.com'}</span>
+                        <span aria-hidden="true" className="text-[#c2c2c2]">·</span>
+                        <span className="text-[#6b7280] tabular-nums">
+                          {new Date(booking.start_time).toLocaleString([], {
+                            month: 'short',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}{' '}
+                          ({new Date(booking.start_time).toISOString().slice(11, 16)} UTC)
                         </span>
                       </div>
 
-                      <h3 className="font-display text-lg font-semibold text-[#212121]">{booking.title}</h3>
-                      <div className="text-xs text-[#575757]">
+                      <h3 className="font-display text-lg font-semibold text-[#111111]">{booking.title}</h3>
+                      <div className="text-xs text-[#52525b]">
                         Host: {booking.host_email || 'Host'} <span aria-hidden="true">·</span> Attendee:{' '}
                         {booking.attendee_name} ({booking.attendee_email})
                         <span aria-hidden="true"> · </span>
                         Calendar: {booking.calendar_sync_status}
+                        {booking.non_response_policy && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            Policy: {booking.non_response_policy.replace(/_/g, ' ')}
+                          </>
+                        )}
                       </div>
                     </div>
 
                     <div className="text-right">
-                      <div className="inline-flex items-center gap-1.5 text-xs text-[#6b6b6b]">
+                      <div className="inline-flex items-center gap-1.5 text-xs text-[#6b7280]">
                         <Clock className="w-3.5 h-3.5" />
                         <span>Commitment Countdown</span>
                       </div>
-                      <div className="font-mono text-sm font-semibold text-[#212121] tabular-nums mt-0.5">
+                      <div className="font-mono text-sm font-semibold text-[#111111] tabular-nums mt-0.5">
                         {overall === 'PENDING' ? formatCountdown(deadline, nowMs) : overall}
+                      </div>
+                      <div className="mt-1.5 w-32 h-1.5 bg-[#f4f4f5] rounded-full overflow-hidden ml-auto">
+                        <div
+                          className={`h-full transition-all ${
+                            signal === 'GREEN'
+                              ? 'bg-[#16a34a] w-full'
+                              : isCancelledOrFinal || signal === 'RED'
+                                ? 'bg-[#dc2626] w-full'
+                                : confirmedSides === 1
+                                  ? 'bg-[#d97706] w-1/2'
+                                  : 'bg-[#d4d4d8] w-1/6'
+                          }`}
+                        />
                       </div>
                     </div>
                   </div>
@@ -383,11 +536,22 @@ export const BookingsCommitmentPanel: React.FC<BookingsCommitmentPanelProps> = (
                         onClick={() =>
                           onOpenIntelligence(booking, tokens?.attendeeActionToken || tokens?.hostActionToken)
                         }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[8px] bg-white border border-[#dbdbdb] text-[#212121] hover:border-[#212121] cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[8px] bg-white border border-[#dbdbdb] text-[#212121] hover:border-[#212121] cursor-pointer whitespace-nowrap"
                       >
-                        <Sparkles className="w-3.5 h-3.5 text-[#e8602a]" />
-                        <span>Meeting Intelligence</span>
+                        <Sparkles className="w-3.5 h-3.5 text-[#111111]" />
+                        <span>{summarizedBookingIds?.has(booking.id) ? 'View AI Summary' : 'Meeting Intelligence'}</span>
                       </button>
+
+                      {!isCancelledOrFinal && !summarizedBookingIds?.has(booking.id) && (isHostOwner || isAttendeeOwner) && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenQuickSummary(booking)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[8px] bg-[#111111] text-white hover:bg-[#27272a] cursor-pointer whitespace-nowrap"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>{quickSummaryBookingId === booking.id ? 'Close Summary Input' : 'Generate AI Summary'}</span>
+                        </button>
+                      )}
 
                       <button
                         type="button"
@@ -435,6 +599,32 @@ export const BookingsCommitmentPanel: React.FC<BookingsCommitmentPanelProps> = (
                     )}
                   </div>
 
+                  {/* Inline Quick AI Summary Composer */}
+                  {quickSummaryBookingId === booking.id && (
+                    <div className="mt-4 pt-4 border-t border-[#f2f2f2] space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#111111]">
+                          Quick Post-Meeting AI Summary (Fetch.ai + Gemini)
+                        </span>
+                        <button
+                          type="button"
+                          disabled={generatingQuickId === booking.id}
+                          onClick={() => void handleQuickGenerateSummary(booking)}
+                          className="px-3.5 py-1.5 text-xs font-semibold rounded-[8px] bg-[#111111] hover:bg-[#27272a] disabled:opacity-60 text-white cursor-pointer whitespace-nowrap"
+                        >
+                          {generatingQuickId === booking.id ? 'Generating AI Summary...' : 'Run AI Summary'}
+                        </button>
+                      </div>
+                      <textarea
+                        rows={3}
+                        value={quickNotes}
+                        onChange={(e) => setQuickNotes(e.target.value)}
+                        aria-label="Meeting notes for quick AI summary"
+                        className="w-full border border-[#e5e7eb] rounded-[10px] px-3 py-2 text-xs text-[#111111] focus:outline-none focus:border-[#111111]"
+                      />
+                    </div>
+                  )}
+
                   {/* Inline History Drawer */}
                   {historyTargetId === booking.id && historyData && (
                     <div className="mt-4 pt-4 border-t border-[#f2f2f2] text-xs space-y-2 text-[#575757]">
@@ -474,7 +664,12 @@ export const BookingsCommitmentPanel: React.FC<BookingsCommitmentPanelProps> = (
 
       {/* Cancel Booking Modal */}
       {cancelTarget && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCancelTarget(null);
+          }}
+        >
           <form
             onSubmit={handleCancelBooking}
             className="bg-white border border-[#dbdbdb] rounded-[22px] max-w-md w-full p-6 space-y-4 shadow-xl"
@@ -515,7 +710,12 @@ export const BookingsCommitmentPanel: React.FC<BookingsCommitmentPanelProps> = (
       )}
       {/* Reschedule Booking Modal */}
       {rescheduleTarget && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setRescheduleTarget(null);
+          }}
+        >
           <form
             onSubmit={handleRescheduleBooking}
             className="bg-white border border-[#dbdbdb] rounded-[22px] max-w-md w-full p-6 space-y-4 shadow-xl"

@@ -2,10 +2,12 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
   doc,
+  getDoc,
   getDocFromServer,
   getFirestore,
   serverTimestamp,
   setDoc,
+  updateDoc,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -73,41 +75,82 @@ export async function testFirestoreConnection(): Promise<void> {
 }
 
 export async function syncUserProfileToFirestore(uid: string, displayName: string, email: string): Promise<void> {
-  if (!auth.currentUser?.emailVerified) return;
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified || currentUser.uid !== uid) return;
+
+  const tokenEmail = (currentUser.email || email || '').trim();
+  const safeDisplayName = (displayName || tokenEmail.split('@')[0] || 'Kal User').trim().slice(0, 120) || 'Kal User';
+  const rawTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const safeTimezone = (rawTz.length >= 2 ? rawTz : 'UTC').slice(0, 64);
 
   const publicPath = `users/${uid}`;
-  const privatePath = `users/${uid}/private/info`;
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const publicRef = doc(db, 'users', uid);
 
+  let publicExists = false;
   try {
-    await setDoc(
-      doc(db, 'users', uid),
-      {
-        uid,
-        displayName: (displayName || email.split('@')[0] || 'Kal User').slice(0, 120),
-        timezone: tz.slice(0, 64),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const snap = await getDoc(publicRef);
+    publicExists = snap.exists();
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, publicPath);
+    handleFirestoreError(error, OperationType.GET, publicPath);
   }
 
-  try {
-    await setDoc(
-      doc(db, 'users', uid, 'private', 'info'),
-      {
+  if (publicExists) {
+    try {
+      await updateDoc(publicRef, {
+        displayName: safeDisplayName,
+        timezone: safeTimezone,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, publicPath);
+    }
+  } else {
+    try {
+      await setDoc(publicRef, {
         uid,
-        email,
+        displayName: safeDisplayName,
+        timezone: safeTimezone,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, publicPath);
+    }
+  }
+
+  if (!tokenEmail || tokenEmail.length < 3) return;
+
+  const privatePath = `users/${uid}/private/info`;
+  const privateRef = doc(db, 'users', uid, 'private', 'info');
+
+  let privateExists = false;
+  try {
+    const snap = await getDoc(privateRef);
+    privateExists = snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, privatePath);
+  }
+
+  if (privateExists) {
+    try {
+      await updateDoc(privateRef, {
+        email: tokenEmail.slice(0, 254),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, privatePath);
+    }
+  } else {
+    try {
+      await setDoc(privateRef, {
+        uid,
+        email: tokenEmail.slice(0, 254),
         role: 'HOST',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, privatePath);
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, privatePath);
+    }
   }
 }

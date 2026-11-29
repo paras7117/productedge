@@ -7,6 +7,7 @@ import {
   optionalAuth,
   originGuard,
   requireAuth,
+  signActionToken,
   verifyActionToken,
   verifyWebhookSignature,
   type AuthRequest,
@@ -26,6 +27,7 @@ import {
   DomainError,
   getEventTypeSchedule,
   joinWaitlist,
+  processCommitmentExpiration,
   rescheduleBooking,
   respondToCommitment,
   scheduleJob,
@@ -494,6 +496,7 @@ export function createApiApp(): express.Express {
     title: z.string().min(1).max(200).optional(),
     notes: z.string().max(2000).optional(),
     timezone: z.string().min(2).max(64).optional(),
+    commitmentWindowSeconds: z.number().int().min(15).max(3600).optional(),
   });
 
   app.post('/api/bookings', asyncHandler(async (req: AuthRequest, res) => {
@@ -512,6 +515,7 @@ export function createApiApp(): express.Express {
       notes: parsed.data.notes,
       timezone: parsed.data.timezone,
       actorUid: req.authUser?.uid || null,
+      commitmentWindowSeconds: parsed.data.commitmentWindowSeconds,
     });
 
     res.status(201).json(result);
@@ -759,6 +763,60 @@ export function createApiApp(): express.Express {
     res.json({ commitment, responses });
   });
 
+  app.post('/api/commitments/:id/trigger-deadline', asyncHandler(async (req: AuthRequest, res) => {
+    const db = getDb();
+    const commitment = db.prepare('SELECT * FROM commitments WHERE id = ?').get(req.params.id) as
+      | CommitmentRow
+      | undefined;
+    if (!commitment) {
+      res.status(404).json({ error: 'Commitment not found.' });
+      return;
+    }
+    authorizeBookingActor(req, commitment.booking_id);
+
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `UPDATE scheduled_jobs SET status = 'CANCELLED', updated_at = ? WHERE target_id = ? AND status = 'PENDING'`
+    ).run(nowIso, commitment.id);
+
+    const outcome = await processCommitmentExpiration(commitment.id);
+    const updatedCommitment = db.prepare('SELECT * FROM commitments WHERE id = ?').get(commitment.id);
+    const updatedBooking = db.prepare('SELECT * FROM bookings WHERE id = ?').get(commitment.booking_id) as
+      | BookingRow
+      | undefined;
+
+    let invitedWaitlistEntry: Record<string, unknown> | null = null;
+    let waitlistActionToken: string | undefined;
+    if (updatedBooking) {
+      const invited = db
+        .prepare(
+          `SELECT * FROM waitlist_entries
+           WHERE event_type_id = ? AND slot_start = ? AND slot_end = ? AND status = 'INVITED'
+           ORDER BY updated_at DESC LIMIT 1`
+        )
+        .get(updatedBooking.event_type_id, updatedBooking.start_time, updatedBooking.end_time) as
+        | ({ id: string; email: string } & Record<string, unknown>)
+        | undefined;
+      if (invited) {
+        invitedWaitlistEntry = invited;
+        waitlistActionToken = signActionToken({
+          purpose: 'WAITLIST',
+          resourceId: invited.id,
+          actorRole: 'WAITLIST',
+          actorEmail: invited.email,
+        });
+      }
+    }
+
+    res.json({
+      ...outcome,
+      commitment: updatedCommitment,
+      booking: updatedBooking,
+      invitedWaitlistEntry,
+      waitlistActionToken,
+    });
+  }));
+
   // Waitlist endpoints
   const joinWaitlistSchema = z.object({
     eventTypeId: z.string().min(1).max(128),
@@ -784,7 +842,13 @@ export function createApiApp(): express.Express {
       priorityTier: parsed.data.priorityTier,
       userId: req.authUser?.id || null,
     });
-    res.status(201).json({ entry });
+    const waitlistActionToken = signActionToken({
+      purpose: 'WAITLIST',
+      resourceId: entry.id as string,
+      actorRole: 'WAITLIST',
+      actorEmail: String(entry.email),
+    });
+    res.status(201).json({ entry, waitlistActionToken });
   });
 
   app.get('/api/waitlist', (req: AuthRequest, res) => {
@@ -1378,6 +1442,11 @@ export function createApiApp(): express.Express {
             .prepare('SELECT * FROM audit_logs WHERE LOWER(actor_email) = ? ORDER BY created_at DESC LIMIT 40')
             .all(req.authUser!.email.toLowerCase());
     res.json({ logs });
+  });
+
+  // Explicit JSON 404 for unmatched /api routes
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API route not found', code: 'NOT_FOUND' });
   });
 
   // Centralized error handler

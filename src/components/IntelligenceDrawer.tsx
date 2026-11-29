@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CalendarPlus, CheckSquare, FileText, Sparkles, X } from 'lucide-react';
+import { CalendarPlus, Check, CheckSquare, Copy, FileText, Sparkles, X } from 'lucide-react';
 import {
   apiRequest,
   type BookingWithCommitment,
@@ -14,7 +14,33 @@ interface IntelligenceDrawerProps {
   onSelectBooking: (booking: BookingWithCommitment) => void;
   actorTokens: Record<string, { hostActionToken?: string; attendeeActionToken?: string }>;
   onBookFollowUp: (title: string, eventTypeId: string) => void;
+  onSummaryUpdated?: () => void;
   onNotify: (kind: 'success' | 'error', text: string) => void;
+}
+
+function safeParseList(raw?: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function safeParseSuggestedFollowup(raw?: string | null): {
+  title: string;
+  recommendedDaysFromNow: number;
+  eventTypeId: string;
+} | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.title === 'string') return parsed;
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export const IntelligenceDrawer: React.FC<IntelligenceDrawerProps> = ({
@@ -25,6 +51,7 @@ export const IntelligenceDrawer: React.FC<IntelligenceDrawerProps> = ({
   onSelectBooking,
   actorTokens,
   onBookFollowUp,
+  onSummaryUpdated,
   onNotify,
 }) => {
   const [sourceType, setSourceType] = useState<'NOTES' | 'TRANSCRIPT'>('NOTES');
@@ -32,6 +59,7 @@ export const IntelligenceDrawer: React.FC<IntelligenceDrawerProps> = ({
   const [bundle, setBundle] = useState<MeetingIntelligenceBundle | null>(null);
   const [loading, setLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
   const [followUpMsg, setFollowUpMsg] = useState('Follow up on open action items from our meeting.');
 
   const activeToken = selectedBooking
@@ -61,6 +89,15 @@ export const IntelligenceDrawer: React.FC<IntelligenceDrawerProps> = ({
     }
   }, [open, selectedBooking?.id]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const handleGenerate = async (e: React.FormEvent) => {
@@ -84,6 +121,7 @@ export const IntelligenceDrawer: React.FC<IntelligenceDrawerProps> = ({
       setContent('');
       onNotify('success', 'Fetch.ai MeetingIntelligenceAgent generated structured summary & action items.');
       await loadIntelligence(selectedBooking);
+      onSummaryUpdated?.();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'AI summary generation failed');
     } finally {
@@ -99,6 +137,7 @@ export const IntelligenceDrawer: React.FC<IntelligenceDrawerProps> = ({
         body: JSON.stringify({ status: nextStatus }),
       });
       if (selectedBooking) await loadIntelligence(selectedBooking);
+      onSummaryUpdated?.();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Failed to update action item');
     }
@@ -122,24 +161,50 @@ export const IntelligenceDrawer: React.FC<IntelligenceDrawerProps> = ({
   };
 
   const latestSummary = bundle?.summaries?.[0] || null;
-  const discussionPoints = latestSummary ? (JSON.parse(latestSummary.discussion_points_json) as string[]) : [];
-  const decisions = latestSummary ? (JSON.parse(latestSummary.decisions_json) as string[]) : [];
-  const followUps = latestSummary ? (JSON.parse(latestSummary.follow_up_recommendations_json) as string[]) : [];
-  const suggestedFollowup =
-    latestSummary?.suggested_followup_booking_json
-      ? (JSON.parse(latestSummary.suggested_followup_booking_json) as {
-          title: string;
-          recommendedDaysFromNow: number;
-          eventTypeId: string;
-        })
-      : null;
+  const discussionPoints = safeParseList(latestSummary?.discussion_points_json);
+  const decisions = safeParseList(latestSummary?.decisions_json);
+  const followUps = safeParseList(latestSummary?.follow_up_recommendations_json);
+  const suggestedFollowup = safeParseSuggestedFollowup(latestSummary?.suggested_followup_booking_json);
+
+  const handleCopyMarkdown = async () => {
+    if (!selectedBooking || !latestSummary) return;
+    const lines = [
+      `# ${selectedBooking.title}`,
+      `**Participants:** ${selectedBooking.host_email || 'Host'}, ${selectedBooking.attendee_name} (${selectedBooking.attendee_email})`,
+      `**Summary:** ${latestSummary.overview}`,
+      ...(discussionPoints.length ? ['', '## Key Discussion Points', ...discussionPoints.map((p) => `- ${p}`)] : []),
+      ...(decisions.length ? ['', '## Decisions Made', ...decisions.map((d) => `- ${d}`)] : []),
+      ...(bundle?.actionItems?.length
+        ? [
+            '',
+            '## Action Items',
+            ...bundle.actionItems.map(
+              (a) => `- [${a.status === 'COMPLETED' ? 'x' : ' '}] ${a.description} (${a.responsible_person} · ${a.priority})`
+            ),
+          ]
+        : []),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedSummary(true);
+      setTimeout(() => setCopiedSummary(false), 2500);
+      onNotify('success', 'Meeting summary copied as Markdown.');
+    } catch {
+      onNotify('error', 'Failed to copy summary.');
+    }
+  };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/35 flex justify-end">
+    <div
+      className="fixed inset-0 z-50 bg-black/35 flex justify-end"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="w-full max-w-2xl bg-white h-full overflow-y-auto border-l border-[#dbdbdb] p-6 flex flex-col gap-5">
         <div className="flex items-center justify-between border-b border-[#f2f2f2] pb-4">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-[#212121] text-white flex items-center justify-center">
+            <div className="w-8 h-8 rounded-full bg-[#212121] text-white flex items-center justify-center shrink-0">
               <Sparkles className="w-4 h-4" />
             </div>
             <div>
@@ -163,8 +228,11 @@ export const IntelligenceDrawer: React.FC<IntelligenceDrawerProps> = ({
 
         {/* Booking Selector */}
         <div>
-          <label className="block text-xs text-[#575757] mb-1">Select Booking</label>
+          <label htmlFor="intel-booking-select" className="block text-xs text-[#575757] mb-1">
+            Select Booking
+          </label>
           <select
+            id="intel-booking-select"
             value={selectedBooking?.id || ''}
             onChange={(e) => {
               const found = bookings.find((b) => b.id === e.target.value);
@@ -185,21 +253,34 @@ export const IntelligenceDrawer: React.FC<IntelligenceDrawerProps> = ({
           <>
             {/* Submit Transcript / Notes */}
             <form onSubmit={handleGenerate} className="bg-[#f2f2f2] border border-[#dbdbdb] rounded-[14px] p-4 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[#212121]">Input Grounding Content</span>
-                <div className="flex items-center gap-1 p-0.5 bg-white border border-[#dbdbdb] rounded-[8px]">
-                  {(['NOTES', 'TRANSCRIPT'] as const).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => setSourceType(mode)}
-                      className={`px-2.5 py-1 text-xs rounded-[6px] cursor-pointer ${
-                        sourceType === mode ? 'bg-[#212121] text-white' : 'text-[#575757]'
-                      }`}
-                    >
-                      {mode === 'NOTES' ? 'Meeting Notes' : 'Transcript'}
-                    </button>
-                  ))}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setContent(
+                        `Meeting: ${selectedBooking.title}\nParticipants: ${selectedBooking.attendee_name}, Host\nDiscussion:\n- \nDecisions:\n- \nAction Items:\n- `
+                      )
+                    }
+                    className="text-xs text-[#575757] hover:text-[#212121] underline cursor-pointer whitespace-nowrap"
+                  >
+                    Insert Notes Outline
+                  </button>
+                  <div className="flex items-center gap-1 p-0.5 bg-white border border-[#dbdbdb] rounded-[8px]">
+                    {(['NOTES', 'TRANSCRIPT'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setSourceType(mode)}
+                        className={`px-2.5 py-1 text-xs rounded-[6px] cursor-pointer whitespace-nowrap ${
+                          sourceType === mode ? 'bg-[#212121] text-white' : 'text-[#575757]'
+                        }`}
+                      >
+                        {mode === 'NOTES' ? 'Meeting Notes' : 'Transcript'}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
@@ -214,7 +295,7 @@ export const IntelligenceDrawer: React.FC<IntelligenceDrawerProps> = ({
               <button
                 type="submit"
                 disabled={generating}
-                className="btn-kal btn-kal-sm btn-kal-dark w-full py-2.5"
+                className="btn-kal btn-kal-sm btn-kal-dark w-full py-2.5 whitespace-nowrap"
               >
                 {generating ? 'Running Fetch.ai Intelligence Agents...' : 'Generate Structured AI Summary'}
               </button>
@@ -225,12 +306,22 @@ export const IntelligenceDrawer: React.FC<IntelligenceDrawerProps> = ({
             ) : latestSummary ? (
               <div className="space-y-4">
                 <div className="bg-white border border-[#dbdbdb] rounded-[14px] p-4 space-y-3">
-                  <div className="flex items-center justify-between text-xs text-[#6b6b6b]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6b6b6b]">
                     <span className="inline-flex items-center gap-1.5 font-medium text-[#212121]">
                       <FileText className="w-3.5 h-3.5" />
                       Structured Summary ({latestSummary.grounding_source})
                     </span>
-                    <span className="font-mono">{latestSummary.model_used}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono tabular-nums">{latestSummary.model_used}</span>
+                      <button
+                        type="button"
+                        onClick={handleCopyMarkdown}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-[6px] border border-[#dbdbdb] hover:border-[#212121] text-[#212121] cursor-pointer whitespace-nowrap"
+                      >
+                        {copiedSummary ? <Check className="w-3 h-3 text-[#16a34a]" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedSummary ? 'Copied' : 'Copy Markdown'}</span>
+                      </button>
+                    </div>
                   </div>
                   <p className="text-sm text-[#212121] leading-relaxed">{latestSummary.overview}</p>
 
@@ -261,7 +352,7 @@ export const IntelligenceDrawer: React.FC<IntelligenceDrawerProps> = ({
                 <div className="bg-white border border-[#dbdbdb] rounded-[14px] p-4 space-y-2.5">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-[#212121]">
                     <CheckSquare className="w-3.5 h-3.5" />
-                    <span>Extracted Action Items ({bundle?.actionItems.length || 0})</span>
+                    <span className="tabular-nums">Extracted Action Items ({bundle?.actionItems.length || 0})</span>
                   </div>
                   {bundle?.actionItems.length === 0 ? (
                     <div className="text-xs text-[#6b6b6b]">No explicit action items extracted.</div>
@@ -274,7 +365,7 @@ export const IntelligenceDrawer: React.FC<IntelligenceDrawerProps> = ({
                         >
                           <div className="space-y-0.5">
                             <div className="text-sm font-medium text-[#212121]">{item.description}</div>
-                            <div className="text-xs text-[#6b6b6b]">
+                            <div className="text-xs text-[#6b6b6b] tabular-nums">
                               Owner: {item.responsible_person}
                               <span aria-hidden="true"> · </span>
                               Priority: {item.priority}
@@ -283,6 +374,7 @@ export const IntelligenceDrawer: React.FC<IntelligenceDrawerProps> = ({
                             </div>
                           </div>
                           <select
+                            aria-label={`Status for ${item.description}`}
                             value={item.status}
                             onChange={(e) => handleToggleActionItem(item.id, e.target.value as any)}
                             className="bg-white border border-[#dbdbdb] rounded-[8px] px-2 py-1 text-xs"
@@ -318,7 +410,7 @@ export const IntelligenceDrawer: React.FC<IntelligenceDrawerProps> = ({
                     <button
                       type="button"
                       onClick={handleScheduleFollowUp}
-                      className="px-3 py-1.5 text-xs font-medium rounded-[8px] bg-[#212121] text-white cursor-pointer"
+                      className="px-3 py-1.5 text-xs font-medium rounded-[8px] bg-[#212121] text-white cursor-pointer whitespace-nowrap"
                     >
                       Schedule Reminder
                     </button>
@@ -329,7 +421,7 @@ export const IntelligenceDrawer: React.FC<IntelligenceDrawerProps> = ({
                           onBookFollowUp(suggestedFollowup.title, suggestedFollowup.eventTypeId);
                           onClose();
                         }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[8px] bg-[#fdf5f2] border border-[#f5d0c1] text-[#c14615] cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[8px] bg-[#fdf5f2] border border-[#f5d0c1] text-[#c14615] cursor-pointer whitespace-nowrap"
                       >
                         <CalendarPlus className="w-3.5 h-3.5" />
                         <span>Book Suggested Follow-up</span>

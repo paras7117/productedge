@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Bot, CalendarPlus, CheckSquare, FileText, RefreshCw, Search, Sparkles } from 'lucide-react';
+import { Bot, CalendarPlus, Check, CheckSquare, Copy, FileText, RefreshCw, Search, Sparkles } from 'lucide-react';
 import {
   apiRequest,
   type AllMeetingSummariesResponse,
@@ -61,6 +61,7 @@ export const MeetingSummariesSection: React.FC<MeetingSummariesSectionProps> = (
   const [searchQuery, setSearchQuery] = useState('');
   const [draftNotes, setDraftNotes] = useState<Record<string, string>>({});
   const [generatingId, setGeneratingId] = useState<string | null>(null);
+  const [copiedSummaryId, setCopiedSummaryId] = useState<string | null>(null);
 
   const summaryByBooking = useMemo(() => {
     const map = new Map<string, AllMeetingSummaryItem>();
@@ -136,17 +137,59 @@ export const MeetingSummariesSection: React.FC<MeetingSummariesSectionProps> = (
     }
   };
 
+  const handleCopyMarkdown = async (
+    booking: BookingWithCommitment,
+    summary: AllMeetingSummaryItem,
+    discussionPoints: string[],
+    decisions: string[],
+    actionItems: AllMeetingSummariesResponse['actionItemsBySummary'][string]
+  ) => {
+    const lines = [
+      `# ${booking.title}`,
+      `**Participants:** ${booking.host_email || 'Host'}, ${booking.attendee_name} (${booking.attendee_email})`,
+      `**Summary:** ${summary.overview}`,
+      ...(discussionPoints.length ? ['', '## Key Discussion Points', ...discussionPoints.map((p) => `- ${p}`)] : []),
+      ...(decisions.length ? ['', '## Decisions Made', ...decisions.map((d) => `- ${d}`)] : []),
+      ...(actionItems.length
+        ? [
+            '',
+            '## Action Items',
+            ...actionItems.map(
+              (a) => `- [${a.status === 'COMPLETED' ? 'x' : ' '}] ${a.description} (${a.responsible_person} · ${a.priority})`
+            ),
+          ]
+        : []),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedSummaryId(summary.id);
+      setTimeout(() => setCopiedSummaryId((curr) => (curr === summary.id ? null : curr)), 2500);
+      onNotify('success', `Copied Markdown summary for "${booking.title}".`);
+    } catch {
+      onNotify('error', 'Failed to copy summary to clipboard.');
+    }
+  };
+
   const agents = health?.agents || [];
 
+  const actionItemStats = useMemo(() => {
+    const allItems = Object.values(summariesData.actionItemsBySummary || {}).flat();
+    const completed = allItems.filter((i) => i.status === 'COMPLETED').length;
+    return { total: allItems.length, completed, open: Math.max(0, allItems.length - completed) };
+  }, [summariesData.actionItemsBySummary]);
+
   return (
-    <section id="summaries-section" className="max-w-[1280px] mx-auto px-6 pb-10">
+    <section id="summaries-section" className="max-w-[1200px] mx-auto px-5 pb-10">
       <div className="kal-card space-y-6">
         {/* Header & Live Fetch.ai Agent Connectivity */}
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[#6b6b6b]">
-              <span className="inline-flex items-center gap-1.5 font-medium text-[#212121]">
-                <Bot className="w-3.5 h-3.5 text-[#e8602a]" />
+            <div className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#71717a] mb-1">
+              04 · Fetch.ai Multi-Agent Intelligence
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#6b7280]">
+              <span className="inline-flex items-center gap-1.5 font-medium text-[#111111]">
+                <Bot className="w-3.5 h-3.5 text-[#111111]" />
                 <span>Fetch.ai Multi-Agent Mesh</span>
               </span>
               <span aria-hidden="true">·</span>
@@ -157,11 +200,19 @@ export const MeetingSummariesSection: React.FC<MeetingSummariesSectionProps> = (
               <span className="tabular-nums">
                 {summariesData.summaries.length} summaries across {bookings.length} meetings
               </span>
+              {actionItemStats.total > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">
+                    {actionItemStats.completed}/{actionItemStats.total} action items completed
+                  </span>
+                </>
+              )}
             </div>
-            <h2 className="font-display text-xl font-semibold text-[#212121]">
+            <h2 className="font-display text-xl font-semibold text-[#111111]">
               Fetch.ai Meeting Intelligence &amp; Every Meeting Summary
             </h2>
-            <p className="text-sm text-[#6b6b6b] max-w-2xl">
+            <p className="text-sm text-[#6b7280] max-w-2xl">
               Autonomous Fetch.ai uAgents coordinate booking lifecycle events, commitment checks, and grounded AI
               summaries for every scheduled meeting below.
             </p>
@@ -170,7 +221,7 @@ export const MeetingSummariesSection: React.FC<MeetingSummariesSectionProps> = (
           <button
             type="button"
             onClick={onRefresh}
-            className="inline-flex items-center gap-1.5 bg-white border border-[#dbdbdb] hover:border-[#212121] rounded-[10px] px-3.5 py-2 text-xs font-medium text-[#212121] cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 bg-white border border-[#e5e7eb] hover:border-[#111111] rounded-[10px] px-3.5 py-2 text-xs font-medium text-[#111111] cursor-pointer whitespace-nowrap shrink-0"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>Sync Summaries</span>
@@ -285,14 +336,32 @@ export const MeetingSummariesSection: React.FC<MeetingSummariesSectionProps> = (
                       <h3 className="font-display text-lg font-semibold text-[#212121]">{booking.title}</h3>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => onOpenDrawer(booking)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[8px] bg-white border border-[#dbdbdb] hover:border-[#212121] text-[#212121] cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      <Sparkles className="w-3.5 h-3.5 text-[#e8602a]" />
-                      <span>Open Agent Workspace</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {summary && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopyMarkdown(booking, summary, discussionPoints, decisions, actionItems)
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[8px] bg-white border border-[#dbdbdb] hover:border-[#212121] text-[#212121] cursor-pointer whitespace-nowrap"
+                        >
+                          {copiedSummaryId === summary.id ? (
+                            <Check className="w-3.5 h-3.5 text-[#16a34a]" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedSummaryId === summary.id ? 'Copied' : 'Copy Markdown'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onOpenDrawer(booking)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[8px] bg-white border border-[#dbdbdb] hover:border-[#212121] text-[#212121] cursor-pointer whitespace-nowrap"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-[#e8602a]" />
+                        <span>Open Agent Workspace</span>
+                      </button>
+                    </div>
                   </div>
 
                   {summary ? (
@@ -403,9 +472,25 @@ export const MeetingSummariesSection: React.FC<MeetingSummariesSectionProps> = (
                     </div>
                   ) : (
                     <div className="pt-3 border-t border-[#f2f2f2] space-y-2.5">
-                      <div className="text-xs text-[#6b6b6b]">
-                        No Fetch.ai summary has been generated for this meeting yet. Submit meeting notes or transcript
-                        below to run <span className="font-medium text-[#212121]">MeetingIntelligenceAgent</span>.
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6b6b6b]">
+                        <span>
+                          No Fetch.ai summary has been generated for this meeting yet. Submit meeting notes or
+                          transcript below to run <span className="font-medium text-[#212121]">MeetingIntelligenceAgent</span>.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraftNotes((prev) => ({
+                              ...prev,
+                              [booking.id]:
+                                prev[booking.id] ||
+                                `Meeting: ${booking.title}\nParticipants: ${booking.attendee_name}, Host\nKey Discussion:\n- \nDecisions:\n- \nAction Items:\n- `,
+                            }))
+                          }
+                          className="text-xs text-[#212121] underline cursor-pointer whitespace-nowrap"
+                        >
+                          Insert Notes Outline
+                        </button>
                       </div>
                       <div className="flex flex-wrap gap-2">
                         <textarea

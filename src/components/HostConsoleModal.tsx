@@ -84,6 +84,15 @@ export const HostConsoleModal: React.FC<HostConsoleModalProps> = ({
     }
   }, [open, tab, selectedEventType?.id]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const handleCreateEventType = async (e: React.FormEvent) => {
@@ -174,7 +183,12 @@ export const HostConsoleModal: React.FC<HostConsoleModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+    <div
+      className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="bg-white border border-[#dbdbdb] rounded-[22px] max-w-2xl w-full p-6 shadow-xl max-h-[90vh] overflow-y-auto space-y-5">
         <div className="flex items-center justify-between border-b border-[#f2f2f2] pb-3">
           <div>
