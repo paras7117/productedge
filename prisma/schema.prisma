@@ -1,0 +1,317 @@
+// Prisma Schema for PostgreSQL production deployment of Kal.com Extended
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id          String   @id @default(cuid())
+  firebaseUid String?  @unique @map("firebase_uid")
+  email       String   @unique
+  name        String
+  role        String   @default("USER")
+  timezone    String   @default("UTC")
+  avatarUrl   String?  @map("avatar_url")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  eventTypes      EventType[]
+  availability    Availability[]
+  hostedBookings  Booking[]       @relation("HostBookings")
+  attendedBookings Booking[]      @relation("AttendeeBookings")
+  waitlistEntries WaitlistEntry[]
+  notifications   Notification[]
+
+  @@map("users")
+}
+
+model EventType {
+  id                    String   @id @default(cuid())
+  ownerId               String   @map("owner_id")
+  slug                  String   @unique
+  title                 String
+  description           String
+  durationMinutes       Int      @map("duration_minutes")
+  teamName              String   @map("team_name")
+  teamUrl               String   @map("team_url")
+  memberCount           Int      @default(1) @map("member_count")
+  commitmentLeadHours   Int      @default(24) @map("commitment_lead_hours")
+  reminderLeadHours     Int      @default(4) @map("reminder_lead_hours")
+  nonResponsePolicy     String   @default("AUTO_CANCEL_AND_RECOVER") @map("non_response_policy")
+  waitlistAcceptMinutes Int      @default(30) @map("waitlist_accept_minutes")
+  waitlistPriorityMode  String   @default("FIFO") @map("waitlist_priority_mode")
+  isActive              Boolean  @default(true) @map("is_active")
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  owner           User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  availability    Availability[]
+  bookings        Booking[]
+  waitlistEntries WaitlistEntry[]
+
+  @@map("event_types")
+}
+
+model Availability {
+  id          String   @id @default(cuid())
+  userId      String   @map("user_id")
+  eventTypeId String?  @map("event_type_id")
+  dayOfWeek   Int      @map("day_of_week")
+  startTime   String   @map("start_time")
+  endTime     String   @map("end_time")
+  timezone    String   @default("UTC")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  eventType EventType? @relation(fields: [eventTypeId], references: [id], onDelete: Cascade)
+
+  @@map("availability")
+}
+
+model Booking {
+  id                 String   @id @default(cuid())
+  eventTypeId        String   @map("event_type_id")
+  hostId             String   @map("host_id")
+  attendeeId         String?  @map("attendee_id")
+  attendeeName       String   @map("attendee_name")
+  attendeeEmail      String   @map("attendee_email")
+  title              String
+  notes              String   @default("")
+  startTime          DateTime @map("start_time")
+  endTime            DateTime @map("end_time")
+  timezone           String   @default("UTC")
+  status             String   @default("PENDING_COMMITMENT")
+  commitmentStatus   String   @default("PENDING") @map("commitment_status")
+  commitmentDeadline DateTime @map("commitment_deadline")
+  calendarSyncStatus String   @default("PENDING") @map("calendar_sync_status")
+  calendarEventId    String?  @map("calendar_event_id")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  eventType           EventType            @relation(fields: [eventTypeId], references: [id], onDelete: Cascade)
+  host                User                 @relation("HostBookings", fields: [hostId], references: [id], onDelete: Cascade)
+  attendee            User?                @relation("AttendeeBookings", fields: [attendeeId], references: [id], onDelete: SetNull)
+  commitment          Commitment?
+  commitmentResponses CommitmentResponse[]
+  slotLocks           SlotLock[]
+  cancellationLogs    CancellationLog[]
+  notifications       Notification[]
+  transcripts         MeetingTranscript[]
+  summaries           MeetingSummary[]
+  actionItems         ActionItem[]
+
+  @@index([hostId, startTime, endTime])
+  @@map("bookings")
+}
+
+model SlotLock {
+  id            String    @id @default(cuid())
+  hostId        String    @map("host_id")
+  slotStart     DateTime  @map("slot_start")
+  slotEnd       DateTime  @map("slot_end")
+  bookingId     String?   @map("booking_id")
+  lockedByEmail String    @map("locked_by_email")
+  lockStatus    String    @default("ACTIVE") @map("lock_status")
+  expiresAt     DateTime? @map("expires_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  booking Booking? @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+
+  @@map("slot_locks")
+}
+
+model Commitment {
+  id                  String    @id @default(cuid())
+  bookingId           String    @unique @map("booking_id")
+  hostStatus          String    @default("PENDING") @map("host_status")
+  attendeeStatus      String    @default("PENDING") @map("attendee_status")
+  overallState        String    @default("PENDING") @map("overall_state")
+  colorSignal         String    @default("YELLOW") @map("color_signal")
+  deadlineAt          DateTime  @map("deadline_at")
+  reminderSentAt      DateTime? @map("reminder_sent_at")
+  nonResponsePolicy   String    @default("AUTO_CANCEL_AND_RECOVER") @map("non_response_policy")
+  hostRespondedAt     DateTime? @map("host_responded_at")
+  attendeeRespondedAt DateTime? @map("attendee_responded_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  booking   Booking              @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  responses CommitmentResponse[]
+
+  @@map("commitments")
+}
+
+model CommitmentResponse {
+  id           String   @id @default(cuid())
+  commitmentId String   @map("commitment_id")
+  bookingId    String   @map("booking_id")
+  actorRole    String   @map("actor_role")
+  actorEmail   String   @map("actor_email")
+  decision     String
+  reason       String?
+  respondedAt  DateTime @default(now()) @map("responded_at")
+
+  commitment Commitment @relation(fields: [commitmentId], references: [id], onDelete: Cascade)
+  booking    Booking    @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@unique([commitmentId, actorRole])
+  @@map("commitment_responses")
+}
+
+model WaitlistEntry {
+  id                  String    @id @default(cuid())
+  eventTypeId         String    @map("event_type_id")
+  slotStart           DateTime  @map("slot_start")
+  slotEnd             DateTime  @map("slot_end")
+  userId              String?   @map("user_id")
+  email               String
+  name                String
+  priorityScore       Int       @default(0) @map("priority_score")
+  priorityTier        String    @default("STANDARD") @map("priority_tier")
+  position            Int
+  status              String    @default("WAITING")
+  invitedAt           DateTime? @map("invited_at")
+  invitationExpiresAt DateTime? @map("invitation_expires_at")
+  respondedAt         DateTime? @map("responded_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  eventType EventType @relation(fields: [eventTypeId], references: [id], onDelete: Cascade)
+  user      User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@map("waitlist_entries")
+}
+
+model CancellationLog {
+  id                String   @id @default(cuid())
+  bookingId         String   @map("booking_id")
+  actorRole         String   @map("actor_role")
+  actorEmail        String   @map("actor_email")
+  triggerSource     String   @map("trigger_source")
+  reason            String
+  slotReleased      Boolean  @default(true) @map("slot_released")
+  recoveryInitiated Boolean  @default(false) @map("recovery_initiated")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@map("cancellation_logs")
+}
+
+model Notification {
+  id             String   @id @default(cuid())
+  userId         String?  @map("user_id")
+  recipientEmail String   @map("recipient_email")
+  bookingId      String?  @map("booking_id")
+  type           String
+  title          String
+  message        String
+  actionUrl      String?  @map("action_url")
+  isRead         Boolean  @default(false) @map("is_read")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  user    User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  booking Booking? @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@map("notifications")
+}
+
+model MeetingTranscript {
+  id          String   @id @default(cuid())
+  bookingId   String   @map("booking_id")
+  authorId    String?  @map("author_id")
+  authorEmail String   @map("author_email")
+  sourceType  String   @map("source_type")
+  content     String
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  booking   Booking          @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  summaries MeetingSummary[]
+
+  @@map("meeting_transcripts")
+}
+
+model MeetingSummary {
+  id                           String   @id @default(cuid())
+  bookingId                    String   @map("booking_id")
+  transcriptId                 String   @map("transcript_id")
+  overview                     String
+  discussionPointsJson         String   @map("discussion_points_json")
+  decisionsJson                String   @map("decisions_json")
+  followUpRecommendationsJson  String   @map("follow_up_recommendations_json")
+  suggestedFollowupBookingJson String?  @map("suggested_followup_booking_json")
+  modelUsed                    String   @map("model_used")
+  agentRunId                   String   @map("agent_run_id")
+  groundingSource              String   @map("grounding_source")
+  createdAt                    DateTime @default(now()) @map("created_at")
+
+  booking     Booking           @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  transcript  MeetingTranscript @relation(fields: [transcriptId], references: [id], onDelete: Cascade)
+  actionItems ActionItem[]
+
+  @@map("meeting_summaries")
+}
+
+model ActionItem {
+  id                String   @id @default(cuid())
+  bookingId         String   @map("booking_id")
+  summaryId         String   @map("summary_id")
+  description       String
+  responsiblePerson String   @map("responsible_person")
+  deadline          String?
+  priority          String   @default("MEDIUM")
+  status            String   @default("PENDING")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  booking Booking        @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  summary MeetingSummary @relation(fields: [summaryId], references: [id], onDelete: Cascade)
+
+  @@map("action_items")
+}
+
+model AgentExecutionLog {
+  id             String   @id @default(cuid())
+  agentName      String   @map("agent_name")
+  bookingId      String?  @map("booking_id")
+  eventType      String   @map("event_type")
+  status         String
+  payloadSummary String   @map("payload_summary")
+  resultSummary  String   @map("result_summary")
+  durationMs     Int      @default(0) @map("duration_ms")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@map("agent_execution_logs")
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorUid     String?  @map("actor_uid")
+  actorEmail   String   @map("actor_email")
+  action       String
+  resourceType String   @map("resource_type")
+  resourceId   String   @map("resource_id")
+  detailsJson  String   @map("details_json")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@map("audit_logs")
+}
+
+model Webhook {
+  id                String   @id @default(cuid())
+  userId            String   @map("user_id")
+  eventTypeId       String?  @map("event_type_id")
+  subscriberUrl     String   @map("subscriber_url")
+  eventTriggersJson String   @map("event_triggers_json")
+  secret            String?
+  active            Boolean  @default(true)
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@map("webhooks")
+}

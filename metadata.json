@@ -1,0 +1,6 @@
+{
+  "name": "kal.com — Commitment Scheduling & Meeting Intelligence",
+  "description": "Two-sided commitment verification, automatic waitlist slot recovery, and Fetch.ai-powered meeting intelligence built on Kal.com.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

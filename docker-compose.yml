@@ -1,0 +1,22 @@
+version: "3.9"
+
+services:
+  kal-app:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      FETCH_AGENT_URL: http://127.0.0.1:8100
+      FETCH_AGENT_SHARED_SECRET: ${FETCH_AGENT_SHARED_SECRET}
+      ACTION_TOKEN_SECRET: ${ACTION_TOKEN_SECRET}
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+    volumes:
+      - kal_data:/app/.data
+    restart: unless-stopped
+
+volumes:
+  kal_data:
